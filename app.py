@@ -1,13 +1,17 @@
 from multiprocessing.util import debug
 
-from flask import Flask, redirect, render_template_string, request
+from flask import Flask, redirect, render_template_string, request, session
 import mysql.connector
+from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
 import os
 
 load_dotenv()
 
 app = Flask(__name__)
+app.secret_key = os.getenv("SECRET_KEY")
+if not app.secret_key:
+    raise RuntimeError("SECRET_KEY is missing from your .env file")
 
 
 class cursor:
@@ -675,6 +679,151 @@ def employee_profile(employee_id):
         <p><b>Department:</b> {{ emp[9] }}</p>
         <a href="/">Back to Dashboard</a>
     """, emp=employee)
+
+
+@app.route("/register", methods=["GET", "POST"])
+def employee_register():
+    message = ""
+    if request.method == "POST":
+        employee_id = request.form.get("employee_id", "").strip()
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
+        if not employee_id.isdigit():
+            message = "Enter a valid Employee ID."
+        elif len(password) < 8:
+            message = "Password must contain at least 8 characters."
+        elif password != confirm_password:
+            message = "Passwords do not match."
+        else:
+            db = get_db_connection()
+            cur = db.cursor()
+            try:
+                cur.execute("SELECT employee_id FROM employees WHERE employee_id = %s", (int(employee_id),))
+                employee = cur.fetchone()
+                if employee is None:
+                    message = "Employee ID not found. Please contact the administrator."
+                else:
+                    cur.execute("SELECT employee_id FROM employee_logins WHERE employee_id = %s", (int(employee_id),))
+                    existing = cur.fetchone()
+                    if existing:
+                        message = "An account already exists for this Employee ID. Please log in."
+                    else:
+                        password_hash = generate_password_hash(password)
+                        cur.execute(
+                            "INSERT INTO employee_logins (employee_id, password_hash) VALUES (%s, %s)",
+                            (int(employee_id), password_hash),
+                        )
+                        db.commit()
+                        return redirect("/user_login")
+            except mysql.connector.Error:
+                db.rollback()
+                message = "Registration could not be completed. Please try again."
+            finally:
+                cur.close()
+                db.close()
+
+    return render_template_string("""
+        <h2>Employee Registration</h2>
+        <p style="color:#b91c1c">{{ message }}</p>
+        <form method="POST">
+            <label>Employee ID</label><br>
+            <input type="number" name="employee_id" required><br><br>
+            <label>Create Password (minimum 8 characters)</label><br>
+            <input type="password" name="password" minlength="8" required><br><br>
+            <label>Confirm Password</label><br>
+            <input type="password" name="confirm_password" minlength="8" required><br><br>
+            <button type="submit">Register</button>
+        </form>
+        <p>Already registered? <a href="/user_login">Employee Login</a></p>
+        <a href="/">Admin Dashboard</a>
+    """, message=message)
+
+
+@app.route("/user_login", methods=["GET", "POST"])
+def user_login():
+    message = ""
+    if request.method == "POST":
+        employee_id = request.form.get("employee_id", "").strip()
+        password = request.form.get("password", "")
+        if not employee_id.isdigit():
+            message = "Invalid Employee ID or password."
+        else:
+            db = get_db_connection()
+            cur = db.cursor()
+            try:
+                cur.execute(
+                    "SELECT password_hash FROM employee_logins WHERE employee_id = %s",
+                    (int(employee_id),),
+                )
+                login_record = cur.fetchone()
+                if login_record and check_password_hash(login_record[0], password):
+                    session.clear()
+                    session["employee_id"] = int(employee_id)
+                    return redirect("/user_dashboard")
+                message = "Invalid Employee ID or password."
+            finally:
+                cur.close()
+                db.close()
+
+    return render_template_string("""
+        <h2>Employee Login</h2>
+        <p style="color:#b91c1c">{{ message }}</p>
+        <form method="POST">
+            <label>Employee ID</label><br>
+            <input type="number" name="employee_id" required><br><br>
+            <label>Password</label><br>
+            <input type="password" name="password" required><br><br>
+            <button type="submit">Login</button>
+        </form>
+        <p>New employee? <a href="/register">Create an account</a></p>
+        <a href="/">Admin Dashboard</a>
+    """, message=message)
+
+
+@app.route("/user_dashboard")
+def user_dashboard():
+    employee_id = session.get("employee_id")
+    if not employee_id:
+        return redirect("/user_login")
+
+    db = get_db_connection()
+    cur = db.cursor(dictionary=True)
+    try:
+        cur.execute("""
+            SELECT e.employee_id, e.first_name, e.last_name, e.email,
+                   e.phone, e.dob, e.hire_date, e.salary, d.department_name
+            FROM employees e
+            LEFT JOIN departments d ON e.department_id = d.department_id
+            WHERE e.employee_id = %s
+        """, (employee_id,))
+        employee = cur.fetchone()
+    finally:
+        cur.close()
+        db.close()
+
+    if employee is None:
+        session.clear()
+        return redirect("/user_login")
+
+    return render_template_string("""
+        <h1>Employee User Page</h1>
+        <h3>Welcome, {{ employee.first_name }} {{ employee.last_name }}</h3>
+        <p><b>Employee ID:</b> {{ employee.employee_id }}</p>
+        <p><b>Email:</b> {{ employee.email or '-' }}</p>
+        <p><b>Phone:</b> {{ employee.phone or '-' }}</p>
+        <p><b>Date of Birth:</b> {{ employee.dob or '-' }}</p>
+        <p><b>Joining Date:</b> {{ employee.hire_date or '-' }}</p>
+        <p><b>Department:</b> {{ employee.department_name or '-' }}</p>
+        <p><b>Salary:</b> {{ employee.salary }}</p>
+        <a href="/logout">Logout</a>
+    """, employee=employee)
+
+
+@app.route("/logout")
+def employee_logout():
+    session.clear()
+    return redirect("/user_login")
 
 
 if __name__ == "__main__":
