@@ -22,6 +22,7 @@ The Employee Management System is a web-based application developed using Python
 - HR dashboard
 - Average salary calculation
 - Department-wise employee chart
+- employee registration and login(employee id and password)
 
 ## Database
 Database Name: emplo_man
